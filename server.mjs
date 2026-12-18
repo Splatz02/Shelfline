@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { crc32 } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { Ebay, listingUrl, loadEbayConfig } from './ebay.mjs';
+import { Depop, loadDepopConfig } from './depop.mjs';
 import { CarrierRates, loadCarriers } from './carrier-rates.mjs';
 import { findSellerBrowser, openSellerBrowser } from './seller-browser.mjs';
 import {
@@ -17,6 +18,7 @@ import { markets, priceFor } from './public/marketplaces.mjs';
 const root = fileURLToPath(new URL('.', import.meta.url));
 const storage = resolve(process.env.SHELFLINE_DATA_DIR || join(root, 'data'));
 const configPath = resolve(process.env.SHELFLINE_EBAY_CONFIG || join(root, 'ebay.local.json'));
+const depopConfigPath = resolve(process.env.SHELFLINE_DEPOP_CONFIG || join(root, 'depop.local.json'));
 const carrierConfigPath = resolve(process.env.SHELFLINE_CARRIER_CONFIG || join(root, 'carriers.local.json'));
 const port = Number(process.env.SHELFLINE_PORT || 3782);
 const host = '127.0.0.1';
@@ -53,6 +55,12 @@ const config = await loadEbayConfig(configPath).catch((error) => {
   return null;
 });
 const ebay = new Ebay(config);
+let depopConfigError;
+const depop = new Depop(await loadDepopConfig(depopConfigPath).catch((error) => {
+  depopConfigError = error.message;
+  return null;
+}));
+const publishers = { ebay, depop };
 let carrierConfigError;
 const carrierRates = new CarrierRates(await loadCarriers(carrierConfigPath).catch((error) => {
   carrierConfigError = error.message;
@@ -122,6 +130,7 @@ function status() {
 function dashboard() {
   const items = getItems().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return { items, settings, ebay: status(), accounts: getState('accounts', {}),
+    depop: { configured: depop.ready, environment: depop.environment, setupError: depopConfigError },
     browser: sellerBrowser?.name,
     carriers: { usps: carrierRates.configured('usps'), fedex: carrierRates.configured('fedex'), error: carrierConfigError },
   };
@@ -135,7 +144,8 @@ function automatedEbay(key, listing) {
 function uniqueListing(item, key, link) {
   for (const other of getItems()) {
     const listing = other.listings[key];
-    if (other.id !== item.id && listing?.remoteId === link.remoteId && listing.environment === link.environment) {
+    if (other.id !== item.id && listing?.remoteId === link.remoteId &&
+      (listing.environment ?? 'production') === (link.environment ?? 'production')) {
       throw new InputError(`This listing is already linked to “${other.title}”.`, 409);
     }
   }
@@ -282,52 +292,108 @@ function downloadPhotos(id, response) {
   response.end(end);
 }
 
-async function publishEbay(item, body) {
-  canStart(item, 'ebay');
-  const prior = item.listings.ebay;
-  if (prior?.status === 'live') throw new InputError('This item already has a live eBay listing.', 409);
+function preparePublish(item, key) {
+  const adapter = publishers[key];
+  if (!Object.hasOwn(publishers, key)) throw new InputError('Automatic publishing is unavailable for this marketplace.');
+  const market = markets[key].name;
+  canStart(item, key);
+  const prior = item.listings[key];
+  if (prior?.status === 'live') throw new InputError(`This item already has a live ${market} listing.`, 409);
   if (prior?.kind === 'manual' && prior.status === 'preparing') {
-    throw new InputError('Finish the opened eBay form or clear the handoff before publishing by API.', 409);
+    throw new InputError(`Check the open ${market} form before publishing by API. Confirm it closed if you never posted it.`, 409);
   }
-  if (prior?.kind === 'api' && prior.environment !== ebay.environment) {
-    throw new InputError('Switch back to the eBay environment associated with this item.', 409);
+  if (prior?.kind === 'api' && prior.environment !== adapter.environment) {
+    throw new InputError(`Switch back to the ${market} environment associated with this item.`, 409);
   }
-  if (body.confirmEnvironment !== ebay.environment || body.revision !== item.revision) {
-    throw new InputError('Review the current item and eBay environment before publishing.', 409);
+  if (key === 'depop' && prior?.kind === 'api' && prior.status === 'removed') {
+    throw new InputError('Depop requires a fresh SKU after ending this listing. Create a new inventory record to relist.', 409);
   }
-  const quote = priceFor('ebay', item, settings);
-  if (body.price !== quote.price || body.shippingMode !== quote.rule.mode) {
-    throw new InputError('The price or shipping estimate changed. Close this dialog and review the updated quote.', 409);
+  const payload = adapter.validatePublish(item, settings);
+  const { price, rule } = priceFor(key, item, settings);
+  return { key, prior, payload, environment: adapter.environment, price, shippingMode: rule.mode };
+}
+
+function confirmPublish(plan, selection) {
+  if (selection.confirmEnvironment !== plan.environment || selection.price !== plan.price || selection.shippingMode !== plan.shippingMode) {
+    throw new InputError('The marketplace environment, price or shipping method changed. Review the updated details before publishing.', 409);
   }
-  ebay.validatePublish(item, settings);
-  item.listings.ebay = {
+}
+
+async function publishPrepared(item, plan) {
+  const { key, prior, environment, payload, price } = plan;
+  const listing = item.listings[key] = {
     ...(prior?.kind === 'api' ? prior : {}),
     kind: 'api', sku: 'SL-' + item.id,
-    environment: ebay.environment, status: 'publishing', error: undefined,
+    environment, status: 'publishing', error: undefined,
     startedAt: prior?.startedAt ?? now(),
   };
   saveItem(item);
   try {
-    const published = await ebay.publish(item, settings, (id) => storedPhoto(id).bytes, () => saveItem(item));
-    uniqueListing(item, 'ebay', { remoteId: published.remoteId, environment: ebay.environment });
-    Object.assign(item.listings.ebay, published, {
-      status: 'live', url: listingUrl(ebay.environment, published.remoteId), listedAt: now(),
-      postedPrice: priceFor('ebay', item, settings).price, error: undefined,
+    const published = key === 'ebay' ?
+      await ebay.publish(item, settings, (id) => storedPhoto(id).bytes, () => saveItem(item)) :
+      await depop.publish(listing.sku, payload);
+    uniqueListing(item, key, { remoteId: published.remoteId, environment });
+    Object.assign(listing, {
+      status: 'live', listedAt: now(), postedPrice: price, error: undefined,
+      ...(key === 'ebay' ? { url: listingUrl(environment, published.remoteId) } : {}),
+      ...published,
     });
     saveItem(item);
   } catch (error) {
-    Object.assign(item.listings.ebay, { status: 'publish_error', error: error.message });
+    Object.assign(listing, { status: 'publish_error', error: error.message });
     saveItem(item);
     throw error;
   }
   return item;
 }
 
+function publishPreview(item) {
+  return { revision: item.revision, channels: item.selected.map((key) => {
+    if (item.listings[key]?.status === 'live') return { key, listed: true };
+    try {
+      const { environment, price, shippingMode } = preparePublish(item, key);
+      return { key, environment, price, shippingMode };
+    } catch (error) {
+      return { key, reason: error.message };
+    }
+  }) };
+}
+
+async function publishSelected(item, body) {
+  if (body.revision !== item.revision) throw new InputError('This item changed. Reopen the publish review.', 409);
+  const { channels } = body;
+  if (!Array.isArray(channels) || !channels.length || channels.length > Object.keys(publishers).length ||
+    channels.some((selection) => !selection || typeof selection.key !== 'string') ||
+    new Set(channels.map(({ key }) => key)).size !== channels.length) {
+    throw new InputError('Choose one or more distinct marketplaces to publish.');
+  }
+  const plans = channels.map((selection) => {
+    const plan = preparePublish(item, selection.key);
+    confirmPublish(plan, selection);
+    return plan;
+  });
+  const results = [];
+  for (const plan of plans) {
+    try {
+      await publishPrepared(item, plan);
+      results.push({ key: plan.key, published: true });
+    } catch (error) {
+      results.push({ key: plan.key, published: false, error: error.message });
+    }
+  }
+  return { item, results };
+}
+
 async function channelAction(id, key, action, body) {
   const item = getItem(id);
   if (!isMarket(key)) throw new InputError('Unknown marketplace.', 404);
   const listing = item.listings[key];
-  if (action === 'publish' && key === 'ebay') return publishEbay(item, body);
+  if (action === 'publish' && Object.hasOwn(publishers, key)) {
+    if (body.revision !== item.revision) throw new InputError('This item changed. Reopen the publish review.', 409);
+    const plan = preparePublish(item, key);
+    confirmPublish(plan, body);
+    return publishPrepared(item, plan);
+  }
   if (action === 'open') {
     if (!listing) throw new InputError('This marketplace has no listing to open.', 404);
     await openSellerBrowser(sellerBrowser, storage, listing.url ?? markets[key].manage);
@@ -431,6 +497,7 @@ async function api(request, url) {
   const method = request.method;
   const path = url.pathname;
   if (method === 'GET' && path === '/api/dashboard') return dashboard();
+  if (method === 'GET' && path === '/api/depop/shop') return depop.shop();
   if (method === 'POST' && path === '/api/shipping/quote') return carrierRates.quote(await jsonBody(request));
   const accountAction = path.match(/^\/api\/accounts\/(\w+)\/(open|verify)$/);
   if (method === 'POST' && accountAction) {
@@ -476,6 +543,8 @@ async function api(request, url) {
   if (!match) throw new InputError('Not found.', 404);
   const [, id, route] = match;
   if (!route && method === 'GET') return getItem(id);
+  if (route === 'publish' && method === 'GET') return publishPreview(getItem(id));
+  if (route === 'publish' && method === 'POST') return publishSelected(getItem(id), await jsonBody(request));
   if (!route && method === 'PUT') return saveItem(cleanDraft(await jsonBody(request), getItem(id)));
   if (route === 'sales' && method === 'POST') {
     const sale = saleFromInput(await jsonBody(request));

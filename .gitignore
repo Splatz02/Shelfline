@@ -1,5 +1,6 @@
 /data/
 /ebay.local.json
 /carriers.local.json
+/depop.local.json
 /node_modules/
 /dist/

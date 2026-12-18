@@ -221,7 +221,7 @@ test('HTTP inventory persists, queues manual removals, and handles simulated eBa
     const preload = eBayMock ? ['--import', 'data:text/javascript,' + encodeURIComponent(eBayMock)] : [];
     child = spawn(process.execPath, [...preload, 'server.mjs'], {
       cwd: root, windowsHide: true, env: { ...process.env, SHELFLINE_PORT: String(port),
-        SHELFLINE_DATA_DIR: dir, SHELFLINE_EBAY_CONFIG: configPath },
+        SHELFLINE_DATA_DIR: dir, SHELFLINE_EBAY_CONFIG: configPath, SHELFLINE_DEPOP_CONFIG: join(dir, 'depop.json') },
     });
     let output = '';
     child.stderr.on('data', (value) => { output += value; });
@@ -284,6 +284,9 @@ test('HTTP inventory persists, queues manual removals, and handles simulated eBa
     fulfillmentPolicyId: '10', paymentPolicyId: '11', returnPolicyId: '12',
     sandboxImageUrls: ['https://example.com/test.png'],
   }));
+  await writeFile(join(dir, 'depop.json'), JSON.stringify({
+    environment: 'staging', apiKey: 'simulated', shippingAddressId: '12345', shippingProvider: 'USPS',
+  }));
   await start(configPath, `
     import { EventEmitter } from 'node:events';
     import childProcess from 'node:child_process';
@@ -301,8 +304,21 @@ test('HTTP inventory persists, queues manual removals, and handles simulated eBa
     syncBuiltinESMExports();
     let sku;
     let status = 'UNPUBLISHED';
+    let depopListing;
     globalThis.fetch = async (url, options) => {
       const path = new URL(url).pathname;
+      if (path.startsWith('/api/v1/products/by-sku/')) {
+        if (new URL(url).hostname !== 'partnerapi-staging.depop.com') throw new Error('Incorrect Depop environment.');
+        if (options.method === 'GET') return depopListing ? Response.json(depopListing) : new Response(null, { status: 404 });
+        if (depopListing) throw new Error('Repeated Depop write.');
+        const data = JSON.parse(options.body);
+        if (data.depop_shipping.shipping_provider_id !== 'USPS' || data.pictures.length !== 1 || data.quantity !== 1) {
+          throw new Error('Invalid Depop payload.');
+        }
+        depopListing = { sku: path.split('/').at(-2), status: 'STATUS_ONSALE', slug: 'canvas-work-jacket',
+          price_amount: data.price_amount, product_id: 10001 };
+        throw new Error('Simulated network loss after Depop created the listing');
+      }
       if (path.endsWith('/fulfillment/v1/order')) {
         const order = { orderId: 'paid-1', orderPaymentStatus: 'PAID', cancelStatus: { cancelState: 'NONE_REQUESTED' },
           creationDate: new Date().toISOString(), lineItems: [{ legacyItemId: '987654321012', lineItemId: 'line-1',
@@ -343,13 +359,33 @@ test('HTTP inventory persists, queues manual removals, and handles simulated eBa
   const incomingPath = '/api/items/' + incoming.id;
   await request(incomingPath + '/listing/ebay/link', 'POST', { url: 'https://www.sandbox.ebay.com/itm/987654321012' });
   await request(incomingPath + '/listing/mercari/link', 'POST', { url: 'https://www.mercari.com/us/item/m100001/' });
-  const outgoing = await request('/api/items', 'POST', draft);
+  const outgoing = await request('/api/items', 'POST', {
+    ...draft, selected: [...draft.selected, 'depop'],
+    channels: { ...draft.channels, depop: { depop: { department: 'menswear', productType: 'jackets',
+      parcelSize: 'SMALL', photoUrls: 'https://example.com/jacket.jpg' } } },
+  });
   const outgoingPath = '/api/items/' + outgoing.id;
   const pictured = await request(outgoingPath + '/photos?name=Jacket.png', 'POST', photo, 200, 'image/png');
-  const publisher = await request(outgoingPath + '/listing/ebay/publish', 'POST', {
-    revision: pictured.revision, confirmEnvironment: 'sandbox', shippingMode: 'free',
-    price: priceFor('ebay', pictured, autoSettings).price,
+  const preview = await request(outgoingPath + '/publish');
+  assert.equal(preview.revision, pictured.revision);
+  assert.match(preview.channels.find(({ key }) => key === 'facebook').reason, /unavailable/);
+  const channels = preview.channels.filter(({ reason }) => !reason).map(({ key, environment, price, shippingMode }) =>
+    ({ key, price, shippingMode, confirmEnvironment: environment }));
+  assert.deepEqual(channels.map(({ key }) => key), ['ebay', 'depop']);
+  await request(outgoingPath + '/publish', 'POST', { revision: pictured.revision, channels: [
+    channels[0], { ...channels[1], price: 1 },
+  ] }, 409);
+  assert.equal(Object.keys((await request(outgoingPath)).listings).length, 0);
+  const published = await request(outgoingPath + '/publish', 'POST', { revision: pictured.revision, channels });
+  const publisher = published.item;
+  assert.deepEqual(published.results.map(({ published }) => published), [true, false]);
+  assert.equal(publisher.listings.depop.status, 'publish_error');
+  assert.equal((await request(outgoingPath + '/publish')).channels.find(({ key }) => key === 'ebay').listed, true);
+  const retry = await request(outgoingPath + '/publish', 'POST', {
+    revision: publisher.revision, channels: [channels[1]],
   });
+  assert.deepEqual(retry.results, [{ key: 'depop', published: true }]);
+  assert.equal(retry.item.listings.depop.productId, 10001);
   assert.equal(publisher.listings.ebay.status, 'live');
   assert.equal(publisher.listings.ebay.remoteId, '987654321013');
   const external = await request(outgoingPath + '/sales', 'POST', { market: 'poshmark', price: 28 });

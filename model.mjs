@@ -119,6 +119,16 @@ function cleanChannel(raw = {}) {
   };
 }
 
+function cleanDepop(raw = {}) {
+  const numericId = (key) => /^\d{1,12}$/.test(text(raw[key], 13)) ? text(raw[key], 12) : '';
+  return {
+    department: text(raw.department, 30), productType: text(raw.productType, 100),
+    condition: ['brand_new', 'used_like_new', 'used_excellent', 'used_good', 'used_fair'].includes(raw.condition) ? raw.condition : '',
+    parcelSize: text(raw.parcelSize, 50), sizeSetId: numericId('sizeSetId'), sizeId: numericId('sizeId'),
+    photoUrls: text(raw.photoUrls, 4000),
+  };
+}
+
 export function safeLink(value) {
   try {
     const url = new URL(text(value, 2000));
@@ -183,7 +193,10 @@ export function cleanDraft(raw, older) {
     priceMode: raw.priceMode === 'net' ? 'net' : 'base',
     parcel: cleanParcel(raw.parcel ?? {}), selected: selections(raw.selected), comps,
     approvedVinted: raw.approvedVinted === true,
-    channels: Object.fromEntries(Object.keys(markets).map((key) => [key, cleanChannel(raw.channels?.[key] ?? {})])),
+    channels: Object.fromEntries(Object.keys(markets).map((key) => [key, {
+      ...cleanChannel(raw.channels?.[key] ?? {}),
+      ...(key === 'depop' ? { depop: cleanDepop(raw.channels?.depop?.depop ?? {}) } : {}),
+    }])),
     updatedAt: timestamp,
   };
 }

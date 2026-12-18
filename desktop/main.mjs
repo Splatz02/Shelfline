@@ -30,6 +30,7 @@ async function start() {
     SHELFLINE_DATA_DIR: workspace,
     SHELFLINE_EBAY_CONFIG: join(workspace, 'ebay.local.json'),
     SHELFLINE_CARRIER_CONFIG: join(workspace, 'carriers.local.json'),
+    SHELFLINE_DEPOP_CONFIG: join(workspace, 'depop.local.json'),
   });
   backend = await import('../server.mjs');
   const origin = await backend.ready;
@@ -77,11 +78,20 @@ async function start() {
   if (smoke) {
     const ready = await contents.executeJavaScript(`
       (async () => {
-        for (let attempt = 0; attempt < 100; attempt++) {
-          if (document.querySelector('h1')?.textContent === 'Inventory') return true;
-          await new Promise((resolve) => setTimeout(resolve, 50));
-        }
-        return false;
+        const waitFor = async (selector) => {
+          for (let attempt = 0; attempt < 100; attempt++) {
+            const element = document.querySelector(selector);
+            if (element) return element;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+          }
+          throw new Error('Desktop check could not find ' + selector);
+        };
+        (await waitFor('[data-action="new"]')).click();
+        (await waitFor('#editor [name="title"]')).value = 'Desktop test item';
+        document.querySelector('#editor').requestSubmit();
+        (await waitFor('[data-action="publish"]')).click();
+        const review = await waitFor('dialog[open] h2');
+        return review.textContent === 'Publish to marketplaces';
       })()`);
     const outside = await fetch(origin + '/api/dashboard');
     if (!ready || outside.status !== 403) throw new Error('The desktop workspace did not render or was accessible outside the app.');

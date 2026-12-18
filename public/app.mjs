@@ -16,6 +16,11 @@ const draftStatuses = ['preparing', 'publishing', 'publish_error'];
 const serviceOptions = Object.entries(services).map(([key, service]) => [key, service.name]);
 const estimateNames = { manual: 'Entered estimate', preset: 'Preset estimate', 'usps-retail': 'USPS retail quote',
   'fedex-account': 'FedEx account quote', 'fedex-list': 'FedEx list quote' };
+const depopConditions = {
+  brand_new: 'Brand new', used_like_new: 'Like new', used_excellent: 'Used · excellent',
+  used_good: 'Used · good', used_fair: 'Used · fair',
+};
+const depopFields = ['department', 'productType', 'condition', 'parcelSize', 'sizeSetId', 'sizeId', 'photoUrls'];
 let toastTimeout;
 let backgroundBusy = false;
 
@@ -292,7 +297,22 @@ function editorChannel(key, item) {
         ${textarea('eBay item specifics', 'ebay-aspects', channel.aspects, { rows: 3, span: true, placeholder: 'Brand: Example\nMaterial: Cotton | Polyester' })}
         <div class="notice span">This field replaces the shared specifics when filled. Use one name and value per line. Match eBay’s category fields.</div>` :
     textarea('Specifics override', key + '-aspects', channel.aspects, { span: true, rows: 2, placeholder: 'Use shared item specifics' })}</div>
+    ${key === 'depop' ? depopEditor(channel.depop ?? {}) : ''}
     <p class="muted small">${html(market.shipping)}</p></div></details>`;
+}
+
+function depopEditor(fields) {
+  return `<details><summary>Depop automatic publishing details</summary><div class="grid">
+    ${selectField('Department', 'depop-api-department', [['womenswear', 'Womenswear'], ['menswear', 'Menswear'],
+      ['kidswear', 'Kidswear'], ['everything-else', 'Everything else']], fields.department, { empty: 'Choose a department' })}
+    ${field('Product type code', 'depop-api-productType', fields.productType, { placeholder: 'e.g. tshirts' })}
+    ${selectField('Depop condition', 'depop-api-condition', Object.entries(depopConditions), fields.condition, { empty: 'Use shared condition when supported' })}
+    ${field('Depop parcel tier ID', 'depop-api-parcelSize', fields.parcelSize, { placeholder: 'From Depop account details' })}
+    ${field('Size set ID', 'depop-api-sizeSetId', fields.sizeSetId, { extra: 'inputmode="numeric" pattern="[0-9]*"' })}
+    ${field('Size ID', 'depop-api-sizeId', fields.sizeId, { extra: 'inputmode="numeric" pattern="[0-9]*"' })}
+    ${textarea('Public photo URLs', 'depop-api-photoUrls', fields.photoUrls, { span: true, placeholder: 'One HTTPS image URL per line, cover photo first' })}
+    <p class="small muted span">Depop takes public image URLs and its own category, size and shipping IDs. <a href="https://partnerapi.depop.com/api-docs/concepts/taxonomy/" ${target}>Depop taxonomy</a></p>
+  </div></details>`;
 }
 
 function soldSearch(item) {
@@ -322,17 +342,12 @@ function channelPanel(item, key) {
   const listing = item.listings[key];
   const price = priceFor(key, item, state.dashboard.settings);
   const data = `data-id="${item.id}" data-market="${key}"`;
-  const ebay = state.dashboard.ebay;
   let actions = '';
   if (['remove', 'auto_remove'].includes(listing?.status)) {
     actions = removalActions(item, key, listing);
   } else if (listing?.status === 'live') {
     actions = action('Open listing', 'open-market-listing', { data }) + action('Confirm closed', 'confirm-removed', { data });
   } else if (!item.sales.length) {
-    if (key === 'ebay' && ebay.publishReady && (!listing || listing.kind === 'api' || listing.status === 'removed')) {
-      actions += action(listing?.status === 'publish_error' || listing?.status === 'publishing' ? 'Retry eBay publish' :
-        (ebay.environment === 'sandbox' ? 'Publish to eBay Sandbox' : 'Publish to eBay'), 'publish', { data, style: 'primary' });
-    }
     if (listing?.kind !== 'api' && (key !== 'vinted' || item.approvedVinted)) {
       actions += action('Listing handoff', 'packet', { data, style: actions ? '' : 'primary' });
     }
@@ -356,7 +371,9 @@ function itemPage() {
   const active = [...new Set([...item.selected, ...Object.keys(item.listings)])];
   const tasks = Object.values(item.listings).filter(({ status }) => ['remove', 'auto_remove'].includes(status));
   page.innerHTML = back() + header(item.title, [item.category, item.brand, item.size].filter(Boolean).join(' · '),
-    pill(stateOf(item)) + action('Edit item', 'edit') + action(item.sales.length ? 'Record another sale' : 'Record sale', 'sale', { style: 'primary' })) +
+    pill(stateOf(item)) + action('Edit item', 'edit') +
+    (!item.sales.length && active.length ? action('Publish to marketplaces', 'publish', { style: 'primary', data: `data-id="${item.id}"` }) : '') +
+    action(item.sales.length ? 'Record another sale' : 'Record sale', 'sale')) +
     `<div class="editor">
       ${item.sales.length ? `<section class="span notice ${item.sales.length > 1 ? 'error' : (tasks.length ? 'warn' : '')}">
         ${item.sales.length > 1 ? 'Multiple sales were recorded for this one item. Review each order before fulfilling it.' :
@@ -385,7 +402,7 @@ function itemPage() {
 function salesPage() {
   const { items, ebay, settings } = state.dashboard;
   const needRemoval = items.filter((item) => Object.values(item.listings).some(({ status }) => ['remove', 'auto_remove'].includes(status)));
-  const publishReview = items.filter((item) => ['publish_error', 'publishing'].includes(item.listings.ebay?.status));
+  const publishReview = items.filter((item) => Object.values(item.listings).some(({ status }) => ['publish_error', 'publishing'].includes(status)));
   const history = items.flatMap((item) => item.sales.map((sale) => [item, sale])).sort(([, a], [, b]) => b.at.localeCompare(a.at));
   page.innerHTML = header('Sales & delisting', 'Review orders and close listings for items that have sold.',
     ebay.configured ? action('Check eBay orders', 'sync', { style: 'primary' }) : action('eBay setup', 'settings', { style: 'primary' })) +
@@ -398,7 +415,9 @@ function salesPage() {
             ${listing.error ? `<p class="notice error">${html(listing.error)}</p>` : ''}<div class="actions">${removalActions(item, key, listing)}</div></div>`).join('')}</div>`).join('') :
     '<div class="panel"><p class="muted">There are no outstanding removals.</p></div>'}</section>
     ${publishReview.length ? `<section class="stack"><h2>Publishing to review</h2>
-      ${publishReview.map((item) => `<div class="panel sale-card">${summaryCard(item)}<p class="notice warn">${html(item.listings.ebay.error ?? 'Continue from the item to check the current eBay offer.')}</p></div>`).join('')}</section>` : ''}
+      ${publishReview.map((item) => `<div class="panel sale-card">${summaryCard(item)}
+        ${Object.entries(item.listings).filter(([, { status }]) => ['publish_error', 'publishing'].includes(status))
+          .map(([key, listing]) => `<p class="notice warn">${markets[key].name} · ${html(listing.error ?? 'Review this listing from the item page.')}</p>`).join('')}</div>`).join('')}</section>` : ''}
     <section class="stack"><h2>Sale history</h2><div class="panel inventory">
       ${history.length ? `<div class="table-scroll"><table><thead><tr><th scope="col">Item</th><th scope="col">Marketplace</th><th scope="col">Recorded order</th><th scope="col">Sold price</th></tr></thead><tbody>
         ${history.map(([item, sale]) => `<tr><td>${summaryCard(item)}${item.sales.length > 1 ? pill('conflict') : ''}</td>
@@ -463,7 +482,7 @@ function accountsPage() {
 }
 
 function settingsPage() {
-  const { settings, ebay, carriers = {} } = state.dashboard;
+  const { settings, ebay, depop, carriers = {} } = state.dashboard;
   page.innerHTML = header('Settings', 'Set defaults for new items and manage eBay order monitoring.',
     '<button type="submit" form="settings" class="button primary">Save settings</button>') +
     `<form id="settings" class="stack roomy settings-panel">
@@ -475,6 +494,12 @@ function settingsPage() {
         ${checkbox('Check eBay orders automatically while Shelfline is running', 'poll', settings.poll)}
         ${checkbox('Automatically end eBay listings created here when an item sells elsewhere', 'autoWithdraw', settings.autoWithdraw)}
         <p class="small muted">A sale on an assisted marketplace needs manual recording. Close its other listings in Sales &amp; delisting.</p></section>
+      <section class="panel stack"><div><h2>Depop connection</h2></div>
+        <p class="notice ${depop?.setupError ? 'error' : ''}">${depop?.setupError ? html(depop.setupError) :
+          depop?.configured ? 'Depop partner credentials loaded for ' + html(depop.environment) + '.' :
+          'Set up an approved Depop Selling API key in depop.local.json to enable automatic publishing.'}</p>
+        <div class="actions">${jump('Depop API setup', 'https://partnerapi.depop.com/api-docs/getting-started/your-first-listing/')}
+          ${depop?.configured ? action('Test connection & view shipping IDs', 'depop-setup') : ''}</div></section>
       <section class="panel stack"><div><h2>Default marketplaces</h2></div>${marketChecks(settings.selected, 'market-')}</section>
       <section class="panel stack"><div><h2>Pricing and shipping rules</h2>
         <p class="subtitle small">Default estimates for U.S. sellers. Set actual fees, shipping and tax assumptions for your account and item category. Enter shipping charges before using target take-home pricing.</p></div>
@@ -540,7 +565,9 @@ function draftFromForm(form) {
     const channel = Object.fromEntries(names.map((name) => [name, read(form, key + '-' + name)]));
     if (channel.price === '') channel.price = null;
     const shipping = Object.fromEntries(Object.entries(shippingFields(form, key)).filter(([, value]) => value !== ''));
-    return [key, { ...channel, shipping }];
+    return [key, { ...channel, shipping, ...(key === 'depop' ? {
+      depop: Object.fromEntries(depopFields.map((field) => [field, read(form, 'depop-api-' + field)])),
+    } : {}) }];
   }));
   return {
     ...state.item, ...fields, channels,
@@ -798,6 +825,46 @@ async function showEbaySetup() {
         '<p class="muted small">No inventory locations found. See the README to create one.</p>'}</section></div>`);
 }
 
+async function showDepopSetup() {
+  const { username, addresses, providers } = await api('/api/depop/shop');
+  showDialog('Depop API account and shipping', `<div class="stack"><p>Connected as <strong>${html(username)}</strong></p>
+    <h3>Address IDs</h3>
+    ${addresses.map(({ id, city, state }) => `<p>${html([city, state].filter(Boolean).join(', '))} · <code>${html(id)}</code></p>`).join('') ||
+      '<p>Add a U.S. shipping address in Depop.</p>'}
+    <h3>Shipping providers and parcel tiers</h3>
+    ${providers.flatMap(({ id, parcels }) => parcels.map((parcel) => `<p>${html(id)} · <code>${html(parcel.id)}</code>
+      · ${html(parcel.title)} · ${html(parcel.subtitle)}${parcel.cost != null ? ' · ' + money(Number(parcel.cost)) : ''}</p>`)).join('') ||
+      '<p>Save a seller address ID in depop.local.json, restart Shelfline, and check again.</p>'}</div>`);
+}
+
+async function showPublishReview(id) {
+  const preview = await api(`/api/items/${id}/publish`);
+  state.publishReview = { id, ...preview };
+  const ready = preview.channels.filter((entry) => !entry.reason && !entry.listed);
+  const rows = preview.channels.map(({ key, environment, price, shippingMode, reason, listed }) =>
+    `<div class="channel-line stack"><div class="title-with-icon">${icon(key)}<strong>${markets[key].name}</strong></div>
+      ${reason || listed ? `<p class="small muted">${html(listed ? 'Already listed' : reason)}</p>` :
+    checkbox(`${environment === 'production' ? 'Live' : 'Test'} · ${dollars(price)} · ${modes[shippingMode]}`, 'publish-' + key, true)}</div>`).join('');
+  showDialog('Publish to marketplaces', ready.length ? dialogForm('publish-form',
+    '<p>Publish one unit to each selected marketplace. Live listings may be purchased as soon as they publish.</p>' + rows,
+    'Publish selected') : `<div class="stack"><p>No selected marketplace is ready for automatic publishing.</p>${rows}</div>`);
+}
+
+async function submitPublish(form) {
+  const { id, revision, channels } = state.publishReview;
+  const selected = channels.filter(({ key }) => read(form, 'publish-' + key))
+    .map(({ key, environment, price, shippingMode }) => ({ key, confirmEnvironment: environment, price, shippingMode }));
+  if (!selected.length) throw new Error('Select a marketplace to publish.');
+  const result = await api(`/api/items/${id}/publish`, 'POST', { revision, channels: selected });
+  await refreshItem(result.item);
+  showDialog('Publishing results', `<div class="stack">${result.results.map(({ key, published, error }) =>
+    `<div class="notice ${published ? '' : 'error'}"><strong>${markets[key].name}</strong> ·
+      ${published ? 'Published' : html(error)}</div>`).join('')}
+    ${result.results.some(({ published }) => !published) ? action('Review remaining listings', 'publish', {
+      data: `data-id="${id}"`, style: 'primary',
+    }) : ''}</div>`);
+}
+
 async function clicked(button) {
   const name = button.dataset.action;
   const { id, market, copy } = button.dataset;
@@ -874,20 +941,9 @@ async function clicked(button) {
     const item = await api(`/api/items/${id}/listing/${market}/retry`, 'POST');
     await refreshItem(item);
     notify(item.listings[market].error || 'eBay removal checked.', Boolean(item.listings[market].error));
-  } else if (name === 'publish') {
-    const item = await useItem(id);
-    const price = priceFor('ebay', item, state.dashboard.settings);
-    const environment = state.dashboard.ebay.environment;
-    showDialog(environment === 'sandbox' ? 'Publish a test listing' : 'Publish on eBay', dialogForm('publish-form',
-      `<input type="hidden" name="itemId" value="${id}"><input type="hidden" name="revision" value="${item.revision}">
-      <input type="hidden" name="environment" value="${environment}">
-      <input type="hidden" name="price" value="${price.price ?? ''}"><input type="hidden" name="shippingMode" value="${price.rule.mode}">
-      <p><strong>${html(titleFor('ebay', item))}</strong></p>
-      <p>${dollars(price.price)} · ${html(modes[price.rule.mode])} · Quantity 1</p>
-      <p class="notice">${environment === 'production' ? 'This submits a live listing to your eBay seller account.' :
-        'This submits the listing to eBay Sandbox.'} The eBay shipping policy controls checkout shipping.</p>`,
-      environment === 'sandbox' ? 'Publish test listing' : 'Publish live listing'));
-  } else if (name === 'sync') {
+  } else if (name === 'publish') await showPublishReview(id);
+  else if (name === 'depop-setup') await showDepopSetup();
+  else if (name === 'sync') {
     try {
       const result = await api('/api/ebay/sync', 'POST');
       notify(result.detected ? `Recorded or matched ${result.detected} eBay sale${result.detected === 1 ? '' : 's'}.` : 'eBay check complete. No new linked sales found.');
@@ -995,22 +1051,8 @@ async function submitted(form) {
     dialog.close();
     await refreshItem(item);
     notify('Sale recorded.');
-  } else if (form.id === 'publish-form') {
-    try {
-      const item = await api(`/api/items/${read(form, 'itemId')}/listing/ebay/publish`, 'POST',
-        { revision: Number(read(form, 'revision')), confirmEnvironment: read(form, 'environment'),
-          price: read(form, 'price') === '' ? null : Number(read(form, 'price')), shippingMode: read(form, 'shippingMode') });
-      dialog.close();
-      await refreshItem(item);
-      notify('Listing published on eBay.');
-    } catch (error) {
-      await reload();
-      render();
-      const current = state.item;
-      if (current?.id === read(form, 'itemId')) form.elements.namedItem('revision').value = current.revision;
-      throw error;
-    }
-  } else if (form.id === 'comp-form') {
+  } else if (form.id === 'publish-form') await submitPublish(form);
+  else if (form.id === 'comp-form') {
     const entry = Object.fromEntries(['market', 'price', 'soldOn', 'url'].map((key) => [key, read(form, key)]));
     if (entry.url && !entry.url.startsWith('https://')) throw new Error('Use an HTTPS listing URL.');
     entry.price = Number(entry.price);

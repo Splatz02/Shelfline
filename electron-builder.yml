@@ -16,6 +16,7 @@ files:
   - server.mjs
   - model.mjs
   - ebay.mjs
+  - depop.mjs
   - carrier-rates.mjs
   - seller-browser.mjs
   - public/**
