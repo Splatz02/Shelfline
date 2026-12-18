@@ -1,0 +1,40 @@
+appId: com.splatz02.shelfline
+productName: Shelfline
+asar: true
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  enableEmbeddedAsarIntegrityValidation: true
+  onlyLoadAppFromAsar: true
+npmRebuild: false
+directories:
+  output: dist
+files:
+  - desktop/main.mjs
+  - desktop/icon.png
+  - server.mjs
+  - model.mjs
+  - ebay.mjs
+  - carrier-rates.mjs
+  - seller-browser.mjs
+  - public/**
+  - package.json
+win:
+  target: nsis
+  icon: desktop/icon.png
+nsis:
+  artifactName: Shelfline-${version}-windows-${arch}-setup.${ext}
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  runAfterFinish: false
+  deleteAppDataOnUninstall: false
+  buildUniversalInstaller: false
+mac:
+  target: dmg
+  icon: desktop/icon.png
+  artifactName: Shelfline-${version}-mac-${arch}.${ext}
+  category: public.app-category.productivity
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false

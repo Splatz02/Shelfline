@@ -1,0 +1,86 @@
+name: Desktop builds
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.platform }} / ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            platform: win
+            arch: x64
+            extension: exe
+          - runner: macos-15
+            platform: mac
+            arch: arm64
+            extension: dmg
+          - runner: macos-15-intel
+            platform: mac
+            arch: x64
+            extension: dmg
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run dist:${{ matrix.platform }} -- --${{ matrix.arch }}
+      - name: Verify packaged Windows app
+        if: runner.os == 'Windows'
+        run: node scripts/check-desktop.mjs dist/win-unpacked/Shelfline.exe
+      - name: Verify packaged Mac app
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          bundle="$(find dist -maxdepth 2 -name 'Shelfline.app' -print -quit)"
+          test -n "$bundle"
+          codesign --verify --deep --strict "$bundle"
+          node scripts/check-desktop.mjs "$bundle/Contents/MacOS/Shelfline"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shelfline-${{ matrix.platform }}-${{ matrix.arch }}
+          path: dist/Shelfline-*.${{ matrix.extension }}
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: shelfline-*
+          path: installers
+          merge-multiple: true
+      - name: Publish tested installers
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          test "v$version" = "$RELEASE_TAG"
+          cd installers
+          sha256sum Shelfline-* > SHA256SUMS.txt
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --clobber Shelfline-* SHA256SUMS.txt
+          else
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes Shelfline-* SHA256SUMS.txt
+          fi

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f7f3">
+  <title>Shelfline</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <div class="layout">
+    <aside class="rail">
+      <a href="#" class="wordmark" data-view="inventory" aria-label="Shelfline inventory"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>Shelfline</a>
+      <nav aria-label="Workspace">
+        <button type="button" data-view="inventory"><span aria-hidden="true">▤</span> Inventory</button>
+        <button type="button" data-view="sales"><span aria-hidden="true">◷</span> Sales &amp; delisting <small id="nav-count"></small></button>
+        <button type="button" data-view="accounts"><span aria-hidden="true">◎</span> Accounts</button>
+        <button type="button" data-view="settings"><span aria-hidden="true">⚙</span> Settings</button>
+      </nav>
+      <div class="rail-bottom">
+        <div id="connection"></div>
+        <div class="local-workspace"><span></span> Local workspace</div>
+      </div>
+    </aside>
+    <main id="content" tabindex="-1">
+      <section id="page" aria-live="off"><p class="loading">Opening your inventory…</p></section>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" hidden></div>
+  <dialog id="dialog"></dialog>
+  <script type="module" src="/app.mjs"></script>
+</body>
+</html>

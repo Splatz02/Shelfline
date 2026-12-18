@@ -1,0 +1,13 @@
+{
+  "environment": "sandbox",
+  "clientId": "",
+  "clientSecret": "",
+  "ruName": "",
+  "refreshToken": "",
+  "accessToken": "",
+  "merchantLocationKey": "shelfline",
+  "fulfillmentPolicyId": "",
+  "paymentPolicyId": "",
+  "returnPolicyId": "",
+  "sandboxImageUrls": []
+}

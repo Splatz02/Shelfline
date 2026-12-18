@@ -1,0 +1,11 @@
+{
+  "usps": {
+    "clientId": "",
+    "clientSecret": ""
+  },
+  "fedex": {
+    "clientId": "",
+    "clientSecret": "",
+    "accountNumber": ""
+  }
+}

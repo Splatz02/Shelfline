@@ -1,0 +1,23 @@
+{
+  "name": "shelfline",
+  "version": "1.1.0",
+  "description": "A local workspace for resale inventory and marketplace listings.",
+  "productName": "Shelfline",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "repository": "https://github.com/Splatz02/Shelfline.git",
+  "author": "Splatz02",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "electron .",
+    "start:web": "node server.mjs",
+    "test": "node --test",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  }
+}
